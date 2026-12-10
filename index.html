@@ -137,8 +137,9 @@ main{position:relative;display:flex;flex-direction:column;min-width:0}
   <section>
     <h2>Area of Interest</h2>
     <div class="row">
-      <button class="btn blue" id="bDraw">▭ Draw Rectangle</button>
-      <button class="btn" id="bClear" disabled>Clear</button>
+      <button class="btn blue" id="bDraw" title="Click and drag a rectangle">▭ Draw Rectangle</button>
+      <button class="btn blue" id="bDrawShape" title="Click each corner; click the first corner, double-click or press Finish to close">⬠ Draw Shape</button>
+      <button class="btn" id="bClear" disabled style="flex:0 0 auto">Clear</button>
     </div>
     <label class="f" for="selZone">State Plane zone — NAD83(2011), feet</label>
     <select id="selZone"><option value="">Loading zones…</option></select>
@@ -169,7 +170,7 @@ main{position:relative;display:flex;flex-direction:column;min-width:0}
       <div class="stat"><small>Est. DEM grid (3.3 ft)</small><b id="sG">—</b></div>
     </div>
     <div id="aoiWarn" class="warnbox"></div>
-    <div class="hint" id="aoiHint">Draw a rectangle on the map (max 32,808 ft ≈ 6.2 mi per side). Smaller areas give sharper results.</div>
+    <div class="hint" id="aoiHint">Draw a rectangle, or a shape of any outline (click each corner, then click the first corner or double-click to close it). The model is cut to the shape. Max 32,808 ft ≈ 6.2 mi across; smaller areas give sharper results.</div>
   </section>
 
   <section>

@@ -59,7 +59,25 @@ function result(grid, W, H, bbox, source, detail) {
   return { grid, W, H, source, detail, resolutionM: +(bbox.widthM / Math.max(W - 1, 1)).toFixed(3) };
 }
 
+/**
+ * Does TNM list 1 m lidar here? TNM occasionally answers "0 products" for areas that have them,
+ * which would wrongly drop the grid to 5 m, so a "no" is asked again (up to 3 times, 1.5 s apart).
+ * true as soon as any answer lists a product; false only if every answer was an empty list;
+ * null (unknown, treated as 1 m) if the service failed and never said yes.
+ */
 async function tnmHas1m(bbox, signal) {
+  let failed = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await sleep(1500, signal);
+    let ans = null;
+    try { ans = await tnmQuery1m(bbox, signal); } catch (e) { if (e instanceof Cancelled) throw e; }
+    if (ans === true) return true;
+    if (ans === null) failed = true;
+  }
+  return failed ? null : false;
+}
+
+async function tnmQuery1m(bbox, signal) {
   const q = new URLSearchParams({ bbox: `${bbox.west},${bbox.south},${bbox.east},${bbox.north}`,
     datasets: 'Digital Elevation Model (DEM) 1 meter', prodFormats: 'GeoTIFF', max: '1', outputFormat: 'JSON' });
   const r = await fetchX(`${TNM_URL}?${q}`, { signal, timeout: 20000 });

@@ -1,5 +1,5 @@
 // OpenStreetMap buildings via Overpass, extruded to 3D meshes in local ENU.
-import { earcut } from './libs.js';
+import { earcut, polygonClipping } from './libs.js';
 import * as fc from './facades.js';
 import { planRoof, buildRoof } from './roofs.js';
 import { assembleRings, bounds, centroid, cleanRing, clipRingToRect, orient, pointInRing, polyArea, signedArea } from './geom.js';
@@ -16,7 +16,8 @@ const MIRRORS = [
 const ROUNDS = 3;
 
 // --------------------------------------------------------------- fetch
-export async function fetchBuildings(bbox, emit, signal) {
+/** aoiRing (optional): [[lon, lat], ...] drawn shape; buildings are then kept or cut against it instead of the bbox. */
+export async function fetchBuildings(bbox, emit, signal, aoiRing = null) {
   const { south: s, west: w, north: n, east: e } = bbox;
   const query = `[out:json][timeout:60];
 (
@@ -50,10 +51,10 @@ out body;>;out skel qt;`;
   }
   if (!data) throw new Error('all Overpass mirrors failed');
   emit(50, `Overpass returned ${data.elements.length} elements; parsing...`);
-  return parseOSM(data, bbox);
+  return parseOSM(data, bbox, aoiRing);
 }
 
-export function parseOSM(data, bbox) {
+export function parseOSM(data, bbox, aoiRing = null) {
   const nodes = new Map(), ways = new Map(), rels = [];
   for (const el of data.elements || []) {
     if (el.type === 'node') nodes.set(el.id, [el.lon, el.lat]);
@@ -61,25 +62,28 @@ export function parseOSM(data, bbox) {
     else if (el.type === 'relation') rels.push(el);
   }
   const aoi = [bbox.west, bbox.south, bbox.east, bbox.north];
-  const inAoi = p => p[0] >= aoi[0] && p[0] <= aoi[2] && p[1] >= aoi[1] && p[1] <= aoi[3];
+  const shape = aoiRing ? cleanRing(aoiRing) : null;
+  const inAoi = shape ? p => pointInRing(p, shape)
+    : p => p[0] >= aoi[0] && p[0] <= aoi[2] && p[1] >= aoi[1] && p[1] <= aoi[3];
+  const close = r => [...r, r[0]];
+  // Cut a footprint at the AOI edge; a drawn shape can split it into several pieces.
+  const cut = poly => shape
+    ? polygonClipping.intersection(poly.map(close), [close(shape)]).map(pp => pp.map(r => cleanRing(r)).filter((r, i) => i === 0 || r.length >= 3))
+    : [poly.map(r => clipRingToRect(r, aoi)).filter((r, i) => i === 0 || r.length >= 3)];
   const latC = (bbox.south + bbox.north) / 2, m2PerDeg2 = 111320 ** 2 * Math.cos(latC * Math.PI / 180);
   const out = [];
   const add = (id, tags, polys) => {
     const kept = [];
     for (const poly of polys) {
       if (poly[0].length < 3) continue;
-      let p = poly;
+      let pieces = [poly];
       if (!poly[0].every(inAoi)) {
         if (polyArea(poly) * m2PerDeg2 < KEEP_WHOLE_M2) {
           // Small building on the edge (e.g. a house): keep it whole if its centre is inside, else drop it.
           if (!inAoi(centroid(poly))) continue;
-        } else {
-          p = poly.map(r => clipRingToRect(r, aoi)).filter((r, i) => i === 0 || r.length >= 3);   // large: cut at the edge
-          if (p[0].length < 3) continue;
-        }
+        } else pieces = cut(poly);   // large: cut at the edge
       }
-      if (polyArea(p) < 1e-11) continue;
-      kept.push(orient(p));
+      for (const p of pieces) if (p.length && p[0].length >= 3 && polyArea(p) >= 1e-11) kept.push(orient(p));
     }
     kept.forEach((p, k) => out.push({ id: kept.length === 1 ? id : `${id}_${k}`, tags, polygon: p }));
   };

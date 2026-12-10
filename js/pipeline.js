@@ -6,7 +6,7 @@ import * as fc from './facades.js';
 import * as sp from './stateplane.js';
 import { fetchElevation } from './elevation.js';
 import { fetchTexture, grayPlaceholder } from './texture.js';
-import { Frame, TerrainSampler, buildTerrainMesh } from './mesh.js';
+import { Frame, TerrainSampler, buildTerrainMesh, buildTerrainMeshClipped } from './mesh.js';
 import { ZipWriter, buildMetadata, mtlText, readmeText, writeObj, VERSION } from './exporter.js';
 import { BBox, Cancelled, check, fillNaNs, yieldUI } from './util.js';
 
@@ -15,13 +15,14 @@ const short = e => String(e && e.message || e).slice(0, 160);
 const pad = n => String(n).padStart(2, '0');
 
 /**
- * params: { bounds: {s, w, n, e}, elevZoom, layers, crs: 'spcs'|'enu'|'enu_nw', spcsCode, textureSize }
+ * params: { bounds: {s, w, n, e}, polygon?: [[lon, lat], ...] (drawn shape; bounds is its bounding box), elevZoom, layers, crs: 'spcs'|'enu'|'enu_nw', spcsCode, textureSize }
  * onEvent({phase, pct, detail, level}); signal: AbortSignal. Resolves with the result object.
  */
 export async function runExtraction(params, onEvent, signal) {
   const t0 = performance.now();
   const progress = phase => (pct, detail, level = 'info') => onEvent({ phase, pct: Math.round(pct * 10) / 10, detail, level });
-  const b = params.bounds;
+  const shape = params.polygon && params.polygon.length >= 3 ? params.polygon : null;
+  const b = shape ? { s: Math.min(...shape.map(q => q[1])), n: Math.max(...shape.map(q => q[1])), w: Math.min(...shape.map(q => q[0])), e: Math.max(...shape.map(q => q[0])) } : params.bounds;
   const bbox = new BBox(Math.min(b.s, b.n), Math.min(b.w, b.e), Math.max(b.s, b.n), Math.max(b.w, b.e));
   if (bbox.widthM < 10 || bbox.heightM < 10) throw new Error('Area is too small (minimum 33 ft per side)');
   if (bbox.widthM > MAX_SIDE_M || bbox.heightM > MAX_SIDE_M) throw new Error('Area is too large (maximum 32,808 ft per side)');
@@ -56,9 +57,14 @@ export async function runExtraction(params, onEvent, signal) {
   p = progress(1);
   p(10, `Building ${W}x${H} terrain grid...`);
   await yieldUI();
-  const terrain = buildTerrainMesh(grid, W, H, frame);
+  const terrain = shape ? buildTerrainMeshClipped(grid, W, H, frame, shape) : buildTerrainMesh(grid, W, H, frame);
+  if (!terrain) throw new Error('The drawn shape is too small or narrow to contain any terrain');
+  if (shape) {   // elevation range of the shape itself, not its bounding box
+    eMin = Infinity; eMax = -Infinity;
+    for (let i = 1; i < terrain.v.length; i += 3) { const z = terrain.v[i]; if (z < eMin) eMin = z; if (z > eMax) eMax = z; }
+  }
   const sampler = new TerrainSampler(grid, W, H, bbox);
-  p(100, `Terrain mesh built: ${W}x${H} vertices, ${(terrain.f.length / 3).toLocaleString()} triangles, elev ${(eMin * 3.28084).toFixed(1)}..${(eMax * 3.28084).toFixed(1)} ft`);
+  p(100, `Terrain mesh built${shape ? ` (cut to the ${shape.length}-point shape)` : ''}: ${W}x${H} vertices, ${(terrain.f.length / 3).toLocaleString()} triangles, elev ${(eMin * 3.28084).toFixed(1)}..${(eMax * 3.28084).toFixed(1)} ft`);
   check(signal);
 
   // ---------------- Phase 2: texture ----------------
@@ -80,7 +86,7 @@ export async function runExtraction(params, onEvent, signal) {
   const buildingObjs = [], buildingInfo = [], typeCounts = {}, kinds = new Set(), facadeCanvases = {};
   if (layers === 'both' || layers === 'buildings') {
     let footprints = [];
-    try { footprints = await bld.fetchBuildings(bbox, p, signal); }
+    try { footprints = await bld.fetchBuildings(bbox, p, signal, shape); }
     catch (e) { if (e instanceof Cancelled) throw e; p(100, `Overpass unavailable (${short(e)}); continuing without buildings`, 'warn'); }
     if (footprints.length) {
       p(60, `Classifying and extruding ${footprints.length} building footprint(s)...`);
@@ -123,7 +129,7 @@ export async function runExtraction(params, onEvent, signal) {
   const root = `${filename}/`, zip = new ZipWriter();
   const header = [
     `US 3D Terrain Extractor ${VERSION} (web) - generated ${new Date().toISOString().slice(0, 19)}`,
-    `AOI SW ${bbox.south.toFixed(7)},${bbox.west.toFixed(7)}  NE ${bbox.north.toFixed(7)},${bbox.east.toFixed(7)}`,
+    `AOI SW ${bbox.south.toFixed(7)},${bbox.west.toFixed(7)}  NE ${bbox.north.toFixed(7)},${bbox.east.toFixed(7)}${shape ? ` (bounding box of a ${shape.length}-point drawn shape)` : ''}`,
     ...(spcs ? [
       `CRS: ${spcs.zone.name} [${spcs.code}]`,
       `Units: ${spcs.zone.unit_label}. Axes: X=Easting, Y=Northing, Z=Elevation (Z-up).`,
@@ -145,6 +151,11 @@ export async function runExtraction(params, onEvent, signal) {
   if (spcs) zip.text(`${root}${filename}.prj`, spcs.zone.wkt);
   const stats = { terrainGrid: `${W}x${H}`, buildingCount: buildingObjs.length, totalVertices: counts.vertices, totalFaces: counts.faces, elevMin: Math.round(eMin * 100) / 100, elevMax: Math.round(eMax * 100) / 100 };
   const meta = buildMetadata({ frame, filename, elev, tex: texMeta, stats, layers, boundsXYZ: counts.bounds, spcs });
+  meta.aoi.shape = shape ? {
+    type: 'polygon', note: 'Terrain is cut to this outline; buildings are kept whole or cut at it.',
+    vertices_lon_lat: shape.map(([lon, lat]) => [Math.round(lon * 1e7) / 1e7, Math.round(lat * 1e7) / 1e7]),
+    ...(spcs ? { vertices_state_plane_ft: shape.map(([lon, lat]) => { const [x, y] = sp.toSpcs(spcs.code, lat, lon); return [Math.round(x * 100) / 100, Math.round(y * 100) / 100]; }) } : {}),
+  } : { type: 'rectangle' };
   meta.building_types = Object.fromEntries(Object.entries(typeCounts).sort().map(([k, v]) => [fc.KIND_LABEL[k], v]));
   meta.buildings = buildingInfo;
   zip.text(`${root}georef_metadata.json`, JSON.stringify(meta, null, 2));

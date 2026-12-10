@@ -31,13 +31,80 @@ const map = L.map('map', { zoomControl: true, layers: [base.Streets] }).setView(
 L.control.layers(base, null, { position: 'topright', collapsed: false }).addTo(map);
 L.control.scale({ imperial: true, metric: false }).addTo(map);
 const drawn = new L.FeatureGroup().addTo(map);
-let rect = null;
+let rect = null, isShape = false;   // rect: the AOI layer (a rectangle or a drawn polygon)
 const RECT_STYLE = { color: '#58a6ff', weight: 2, fillColor: '#58a6ff', fillOpacity: 0.12 };
 const drawer = new L.Draw.Rectangle(map, { shapeOptions: RECT_STYLE, showArea: false, metric: false, feet: true });
+
+// Shape drawing. Leaflet.draw 1.0.4's polygon tool misses clicks under Leaflet 1.9, so this small tool
+// uses Leaflet's own click event: click to add a corner, click the first corner / double-click /
+// "Finish" to close, Backspace undoes the last corner, Esc cancels.
+const shapeDrawer = (() => {
+  let on = false, pts = [], line = null, guide = null, dots = null;
+  const segX = (a, b, c, d) => {   // proper crossing of segments ab and cd (screen points)
+    const cr = (o, p, q) => (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
+    return cr(a, b, c) * cr(a, b, d) < 0 && cr(c, d, a) * cr(c, d, b) < 0;
+  };
+  const px = ll => map.latLngToContainerPoint(ll);
+  const crosses = (ll, closing) => {   // would the new edge (last -> ll) cross an existing edge?
+    if (pts.length < 2) return false;
+    const a = px(pts[pts.length - 1]), b = px(ll);
+    for (let i = closing ? 1 : 0; i < pts.length - 2; i++) if (segX(a, b, px(pts[i]), px(pts[i + 1]))) return true;
+    return false;
+  };
+  const redraw = () => {
+    line.setLatLngs(pts); dots.clearLayers();
+    pts.forEach((p, i) => L.circleMarker(p, { radius: i ? 4 : 6, color: '#fff', weight: 2, fillColor: '#58a6ff', fillOpacity: 1, interactive: false }).addTo(dots));
+    $('bDrawShape').textContent = pts.length >= 3 ? '✓ Finish Shape' : '⬠ Drawing…';
+  };
+  const finish = () => {
+    if (pts.length < 3) { log('A shape needs at least 3 corners', 'w'); return; }
+    if (crosses(pts[0], true)) { log('Closing here would make edges cross — add another corner first', 'w'); return; }
+    const ll = pts.slice(); stop(); setShape(ll);
+    log(`Shape drawn with ${ll.length} corners — drag the corner handles to adjust`, 'ok');
+  };
+  const onClick = e => {
+    if (pts.length >= 3 && px(pts[0]).distanceTo(e.containerPoint) < 12) { finish(); return; }
+    if (pts.length && px(pts[pts.length - 1]).distanceTo(e.containerPoint) < 3) return;   // second click of a double-click
+    if (crosses(e.latlng, false)) { log('Edges cannot cross — pick another point', 'w'); return; }
+    pts.push(e.latlng); redraw();
+  };
+  const onMove = e => { guide.setLatLngs(pts.length ? [pts[pts.length - 1], e.latlng, ...(pts.length >= 2 ? [pts[0]] : [])] : []); };
+  const onKey = e => {
+    if (e.key === 'Escape') { stop(); log('Shape drawing cancelled', 'w'); }
+    else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); pts.pop(); redraw(); guide.setLatLngs([]); }
+    else if (e.key === 'Enter') finish();
+  };
+  function start() {
+    if (on) { finish(); return; }   // the button doubles as "Finish"
+    on = true; pts = [];
+    line = L.polyline([], { ...RECT_STYLE, interactive: false }).addTo(map);
+    guide = L.polyline([], { color: '#58a6ff', weight: 1.5, dashArray: '5 5', interactive: false }).addTo(map);
+    dots = L.layerGroup().addTo(map);
+    map.doubleClickZoom.disable(); map.getContainer().style.cursor = 'crosshair';
+    map.on('click', onClick).on('mousemove', onMove).on('dblclick', finish);
+    document.addEventListener('keydown', onKey);
+    redraw();
+  }
+  function stop() {
+    if (!on) return;
+    on = false;
+    [line, guide, dots].forEach(l => map.removeLayer(l));
+    map.doubleClickZoom.enable(); map.getContainer().style.cursor = '';
+    map.off('click', onClick).off('mousemove', onMove).off('dblclick', finish);
+    document.removeEventListener('keydown', onKey);
+    $('bDrawShape').textContent = '⬠ Draw Shape';
+  }
+  return { enable: start, disable: stop, get active() { return on; } };
+})();
 map.on('mousemove', e => { $('hud').textContent = `${e.latlng.lat.toFixed(6)}, ${e.latlng.lng.toFixed(6)}  z${map.getZoom()}`; });
 map.on(L.Draw.Event.CREATED, e => setRect(e.layer.getBounds(), false));
-$('bDraw').onclick = () => { drawer.enable(); log('Click and drag on the map to draw the area of interest', 't'); };
-$('bClear').onclick = () => { drawn.clearLayers(); rect = null; updateAoi(); };
+$('bDraw').onclick = () => { shapeDrawer.disable(); drawer.enable(); log('Click and drag on the map to draw the area of interest', 't'); };
+$('bDrawShape').onclick = () => {
+  const starting = !shapeDrawer.active;
+  drawer.disable(); shapeDrawer.enable();
+  if (starting) log('Click each corner of the shape. Close it by clicking the first corner, double-clicking, or pressing Finish Shape. Backspace undoes a corner; Esc cancels.', 't');
+};
+$('bClear').onclick = () => { shapeDrawer.disable(); drawn.clearLayers(); rect = null; isShape = false; updateAoi(); };
 
 // -------------------------------------------------------- State Plane
 let ZONES = {}, zoneManual = false, spExt = null, keepInputs = false;
@@ -138,12 +205,31 @@ function renderBInfo(b) {
 }
 
 // ----------------------------------------------------------------- AOI
-function setRect(bounds, fly) {
+function setRect(bounds, fly) { setAoiLayer(L.rectangle(bounds, RECT_STYLE), false, fly); }
+function setShape(latlngs, fly = false) { setAoiLayer(L.polygon(latlngs, RECT_STYLE), true, fly); }
+function setAoiLayer(layer, shape, fly) {
   drawn.clearLayers();
-  rect = L.rectangle(bounds, RECT_STYLE).addTo(drawn);
+  rect = layer.addTo(drawn); isShape = shape;
   try { rect.editing.enable(); rect.on('edit', () => updateAoi()); } catch (_) { /* editing optional */ }
   updateAoi();
-  if (fly) map.fitBounds(bounds, { padding: [60, 60] });
+  if (fly) map.fitBounds(rect.getBounds(), { padding: [60, 60] });
+}
+/** Drawn shape as [[lon, lat], ...], or null for a rectangle. */
+const getShape = () => (rect && isShape ? rect.getLatLngs()[0].map(p => [p.lng, p.lat]) : null);
+function shapeArea(pts) {   // m², local equirectangular projection
+  const lat0 = pts.reduce((a, p) => a + p[1], 0) / pts.length, kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; s += (a[0] - pts[0][0]) * kx * (b[1] - pts[0][1]) * ky - (b[0] - pts[0][0]) * kx * (a[1] - pts[0][1]) * ky; }
+  return Math.abs(s / 2);
+}
+function selfIntersects(pts) {
+  const n = pts.length, cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+    if (i === 0 && j === n - 1) continue;   // neighbouring edges share a point
+    const a = pts[i], b = pts[(i + 1) % n], c = pts[j], d = pts[(j + 1) % n];
+    if (cr(a, b, c) * cr(a, b, d) < 0 && cr(c, d, a) * cr(c, d, b) < 0) return true;
+  }
+  return false;
 }
 function hav(a1, o1, a2, o2) {
   const R = 6371008.8, r = Math.PI / 180, dp = (a2 - a1) * r, dl = (o2 - o1) * r;
@@ -158,10 +244,12 @@ function getBounds() {
   return { s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() };
 }
 const sameBounds = (a, b) => !!a && !!b && ['s', 'w', 'n', 'e'].every(k => Math.abs(a[k] - b[k]) < 1e-7);
+const shapeKey = pts => (pts ? pts.map(p => p.map(x => x.toFixed(7)).join(',')).join(';') : '');
+const sameAoi = r => sameBounds(getBounds(), r.bounds) && shapeKey(getShape()) === shapeKey(r.shape);
 let resultOutline = null;
 function markStale() {
   if (!lastResult) return;
-  const stale = !sameBounds(getBounds(), lastResult.bounds);
+  const stale = !sameAoi(lastResult);
   $('result').classList.toggle('stale', stale);
   $('staleMsg').style.display = stale ? 'block' : 'none';
   $('bPreview').textContent = stale ? '◈ 3D Preview (previous area)' : '◈ 3D Preview';
@@ -180,7 +268,8 @@ function updateAoi() {
   renderBInfo(b);
   if (!keepInputs && $('selIn').value === 'll') fillInputs();
   refreshStatePlane(b);
-  $('sW').textContent = fmtLen(w); $('sH').textContent = fmtLen(h); $('sA').textContent = fmtArea(w * h);
+  const shape = getShape();
+  $('sW').textContent = fmtLen(w); $('sH').textContent = fmtLen(h); $('sA').textContent = fmtArea(shape ? shapeArea(shape) : w * h);
   let gw = Math.round(w) + 1, gh = Math.round(h) + 1; const sc = Math.max(gw, gh) / 1024;
   if (sc > 1) { gw = Math.round((gw - 1) / sc) + 1; gh = Math.round((gh - 1) / sc) + 1; }
   $('sG').textContent = `${gw}×${gh}`;
@@ -188,6 +277,10 @@ function updateAoi() {
   if (w > 10000 || h > 10000) { warn = 'Too large: max 32,808 ft (6.2 mi) per side.'; bad = true; }
   else if (w < 10 || h < 10) { warn = 'Too small: min 33 ft per side.'; bad = true; }
   else if (Math.max(w, h) > 1024) warn = `Grid capped at 1024 — spacing ≈ ${(Math.max(w, h) / 1023 * FT).toFixed(1)} ft.`;
+  if (shape && !bad) {
+    if (selfIntersects(shape)) { warn = 'The shape\'s edges cross each other — drag its corners so the outline does not overlap itself.'; bad = true; }
+    else warn += (warn ? ' ' : '') + `Shape with ${shape.length} corners: width/height are its bounding box; the model is cut to the outline.`;
+  }
   if (b.s < 18 || b.n > 72 || b.w < -180 || b.e > -64) warn += (warn ? ' ' : '') + 'Outside the US: USGS 3DEP unavailable, Terrarium fallback will be used.';
   $('aoiWarn').textContent = warn;
   $('bExtract').disabled = bad || running;
@@ -249,7 +342,7 @@ $('bCancel').onclick = () => { if (running && ctl) { log('Cancelling…', 'w'); 
 
 function setRunning(r) {
   running = r;
-  $('bCancel').disabled = !r; $('bDraw').disabled = r;
+  $('bCancel').disabled = !r; $('bDraw').disabled = r; $('bDrawShape').disabled = r;
   ['selZoom', 'selLayers', 'selCrs', 'selTex', 'selZone', 'selIn', 'bApply', 'bSample'].forEach(i => { $(i).disabled = r; });
   updateAoi();
 }
@@ -265,20 +358,20 @@ async function startExtract() {
   timer = setInterval(() => { $('ovEl').textContent = $('sbTime').textContent = fmtT((Date.now() - t0) / 1000); renderOverall(); }, 500);
   setRunning(true); renderOverall();
   const crs = $('selCrs').value;
-  log(`Extract started: ${b.s.toFixed(5)},${b.w.toFixed(5)} → ${b.n.toFixed(5)},${b.e.toFixed(5)}` +
+  log(`Extract started: ${b.s.toFixed(5)},${b.w.toFixed(5)} → ${b.n.toFixed(5)},${b.e.toFixed(5)}` + (isShape ? ` · ${rect.getLatLngs()[0].length}-corner shape` : '') +
     (crs === 'spcs' ? ` · ${zoneCode() ? zoneName(zoneCode()) : 'State Plane zone auto-picked'}` : ' · local ENU metres'), 'ok');
   ctl = new AbortController();
-  const bounds = { ...b };
+  const bounds = { ...b }, shape = getShape();
   try {
     const res = await runExtraction({
-      bounds, elevZoom: +$('selZoom').value, layers: $('selLayers').value, crs,
+      bounds, polygon: shape, elevZoom: +$('selZoom').value, layers: $('selLayers').value, crs,
       spcsCode: crs === 'spcs' ? zoneCode() || null : null, textureSize: +$('selTex').value,
     }, ev => {
       updateProgress(ev.phase, ev.pct || 0, ev.detail, ev.level);
       const k = ev.phase + ev.detail.replace(/\d+\/\d+/, '#'), cls = ev.level === 'warn' ? 'w' : ev.level === 'error' ? 'e' : '';
       if (cls || lastDetail[ev.phase] !== k) { lastDetail[ev.phase] = k; if (cls || !/\d+\/\d+$/.test(ev.detail) || ev.pct >= 100) log(`P${ev.phase} ${ev.detail}`, cls); }
     }, ctl.signal);
-    res.bounds = bounds;
+    res.bounds = bounds; res.shape = shape;
     finish('done'); showResult(res);
   } catch (e) {
     if (e instanceof Cancelled || ctl.signal.aborted) { finish('cancel'); log('Extraction cancelled', 'w'); }
@@ -298,7 +391,8 @@ function showResult(d) {
   lastResult = d;
   if (resultOutline) map.removeLayer(resultOutline);
   const eb = d.bounds;
-  resultOutline = L.rectangle([[eb.s, eb.w], [eb.n, eb.e]], { color: '#3fb950', weight: 2, dashArray: '6 5', fill: false, interactive: false })
+  const outStyle = { color: '#3fb950', weight: 2, dashArray: '6 5', fill: false, interactive: false };
+  resultOutline = (d.shape ? L.polygon(d.shape.map(([lon, lat]) => [lat, lon]), outStyle) : L.rectangle([[eb.s, eb.w], [eb.n, eb.e]], outStyle))
     .addTo(map).bindTooltip('Extracted model area', { sticky: true });
   markStale();
   $('resSum').innerHTML = `<b>${esc(d.filename)}</b><br>${d.sizeMB.toFixed(1)} MB · ${d.meshes} meshes · ${d.verts.toLocaleString()} verts<br>` +
@@ -312,7 +406,7 @@ function showResult(d) {
   log(`Done: ${d.sizeMB.toFixed(1)} MB ZIP, ${d.meshes} meshes, ${d.verts.toLocaleString()} vertices`, 'ok');
   $('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
-$('bPreview').onclick = () => lastResult && openPreview(lastResult, !sameBounds(getBounds(), lastResult.bounds));
+$('bPreview').onclick = () => lastResult && openPreview(lastResult, !sameAoi(lastResult));
 
 // -------------------------------------------------------- 3D preview
 let renderer, scene, camera, controls, model = null, frameBox = null, raf = 0;

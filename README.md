@@ -1,6 +1,6 @@
 # US 3D Terrain Extractor (web version)
 
-Draw a rectangle anywhere in the US and download a textured 3D model (OBJ + MTL + textures) of
+Draw a rectangle, or a shape with any outline, anywhere in the US and download a textured 3D model (OBJ + MTL + textures) of
 it, in NAD83(2011) State Plane feet. Everything runs in the visitor's browser: there is no server
 code, no Python and nothing to install. The site is just static files.
 
@@ -22,7 +22,16 @@ data/zones.json     123 NAD83(2011) State Plane zones in feet (from the EPSG dat
 .nojekyll           tells GitHub Pages to serve the files as they are
 ```
 
-Libraries (Leaflet, three.js, proj4js, earcut, fflate, geotiff.js) load from public CDNs.
+Libraries (Leaflet, three.js, proj4js, earcut, polygon-clipping, fflate, geotiff.js) load from public CDNs.
+
+### Drawing the area
+
+- **Draw Rectangle**: click and drag.
+- **Draw Shape**: click each corner, then close it by clicking the first corner, double-clicking or pressing
+  *Finish Shape*. Backspace undoes the last corner; Esc cancels. Edges may not cross. After drawing, drag the white corner handles to adjust.
+  The terrain is cut exactly along the outline. Houses on the edge are kept whole if their centre is inside;
+  larger buildings are cut at the edge. The outline's corners are saved in `georef_metadata.json` (`aoi.shape`),
+  in latitude/longitude and, for State Plane output, in feet.
 
 ## Hosting
 
