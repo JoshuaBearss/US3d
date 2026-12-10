@@ -12,6 +12,7 @@ const PHASES = [
   { name: 'Build Terrain Mesh', icon: '△', w: 12 },
   { name: 'Stitch Satellite Texture', icon: '🛰', w: 20 },
   { name: 'Fetch Buildings (OSM)', icon: '🏢', w: 18 },
+  { name: 'Trees (NAIP + lidar)', icon: '🌳', w: 14 },
   { name: 'Export OBJ + MTL', icon: '💾', w: 12 },
   { name: 'Package ZIP', icon: '📦', w: 8 },
 ];
@@ -343,7 +344,7 @@ $('bCancel').onclick = () => { if (running && ctl) { log('Cancelling…', 'w'); 
 function setRunning(r) {
   running = r;
   $('bCancel').disabled = !r; $('bDraw').disabled = r; $('bDrawShape').disabled = r;
-  ['selZoom', 'selLayers', 'selCrs', 'selTex', 'selZone', 'selIn', 'bApply', 'bSample'].forEach(i => { $(i).disabled = r; });
+  ['selZoom', 'selLayers', 'selVeg', 'selTreeStyle', 'selCrs', 'selTex', 'selZone', 'selIn', 'bApply', 'bSample'].forEach(i => { $(i).disabled = r; });
   updateAoi();
 }
 
@@ -364,7 +365,7 @@ async function startExtract() {
   const bounds = { ...b }, shape = getShape();
   try {
     const res = await runExtraction({
-      bounds, polygon: shape, elevZoom: +$('selZoom').value, layers: $('selLayers').value, crs,
+      bounds, polygon: shape, elevZoom: +$('selZoom').value, layers: $('selLayers').value, vegetation: $('selVeg').value, treeStyle: $('selTreeStyle').value, crs,
       spcsCode: crs === 'spcs' ? zoneCode() || null : null, textureSize: +$('selTex').value,
     }, ev => {
       updateProgress(ev.phase, ev.pct || 0, ev.detail, ev.level);
@@ -396,7 +397,8 @@ function showResult(d) {
     .addTo(map).bindTooltip('Extracted model area', { sticky: true });
   markStale();
   $('resSum').innerHTML = `<b>${esc(d.filename)}</b><br>${d.sizeMB.toFixed(1)} MB · ${d.meshes} meshes · ${d.verts.toLocaleString()} verts<br>` +
-    `Terrain ${d.terrainGrid} · ${d.buildings} buildings · ${d.elapsedS}s<br>${esc(d.elevationSource)}` +
+    `Terrain ${d.terrainGrid} · ${d.buildings} buildings${d.trees != null ? ` · ${d.trees.toLocaleString()} trees` : ''} · ${d.elapsedS}s<br>${esc(d.elevationSource)}` +
+    (d.vegetation ? `<br>Vegetation: ${d.vegetation.stats.vegetated_pct != null ? d.vegetation.stats.vegetated_pct + '% green, ' : ''}${d.vegetation.stats.tree_canopy_pct}% tree canopy · heights ${d.vegetation.lidar ? 'from lidar (' + esc(d.vegetation.lidar.project) + ')' : 'estimated (no lidar)'}` : '') +
     `<br>CRS: <b>${esc(d.crs.name)}</b>${d.crs.type === 'state_plane' ? ' — X easting, Y northing, Z elevation (ft)' : ''}` +
     (Object.keys(d.buildingTypes).length ? '<br>' + Object.entries(d.buildingTypes).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${v}`).join(' · ') : '');
   if (downloadUrl) URL.revokeObjectURL(downloadUrl);
@@ -443,10 +445,15 @@ function applyOptions() {
   if (!model) return;
   const ex = +$('pvEx').value; $('pvExV').textContent = ex + '×';
   model.scale.y = ex; model.position.y = -model.userData.minY * ex;
-  const showB = $('pvB').checked, wire = $('pvWire').checked;
-  model.traverse(o => { if (!o.isMesh) return; if (o.name.startsWith('building')) o.visible = showB; o.material.wireframe = wire; });
+  const showB = $('pvB').checked, showT = $('pvT').checked, wire = $('pvWire').checked;
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    if (o.name.startsWith('building')) o.visible = showB;
+    if (o.name.startsWith('vegetation')) o.visible = showT;
+    o.material.wireframe = wire;
+  });
 }
-['pvEx', 'pvB', 'pvWire'].forEach(id => $(id).addEventListener('input', applyOptions));
+['pvEx', 'pvB', 'pvT', 'pvWire'].forEach(id => $(id).addEventListener('input', applyOptions));
 $('pvReset').onclick = frameView;
 $('pvClose').onclick = () => { $('pv').style.display = 'none'; cancelAnimationFrame(raf); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('pv').style.display === 'flex') $('pvClose').click(); });

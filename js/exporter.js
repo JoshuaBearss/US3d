@@ -231,14 +231,27 @@ ${filename}/
   textures/texture_satellite.jpg   Esri World Imagery, aligned to the terrain
   textures/facade_<type>_ground.png / _upper.png
                           procedural facade per building type (repeat horizontally;
-                          ground = first storey, upper = 4 storeys, repeats vertically)
+                          ground = first storey, upper = 4 storeys, repeats vertically).
+                          Names like facade_commercial-brick-a0583c_* follow the
+                          building's OSM building:material / building:colour tags.${meta.vegetation ? `
+  textures/tree_*.png     bark and leaf textures for the tree models
+  vegetation/trees.csv    one row per tree: position, ground elevation, height, crown
+                          diameter (${meta.vegetation.trees_units}), type, shape (form), height source
+  vegetation/ndvi.png     NAIP vegetation index (+ ndvi.pgw world file, ndvi.txt)` : ''}
   georef_metadata.json    coordinate system, sources, per-building types, statistics
   README.md
 \`\`\`
+${meta.vegetation ? `
+## Vegetation
 
+${meta.vegetation.statistics.trees.toLocaleString('en-US')} trees, modelled as low-poly trees in the \`vegetation_trees\` object
+(${meta.vegetation.statistics.heights}). ${meta.vegetation.statistics.vegetated_pct != null ? `${meta.vegetation.statistics.vegetated_pct}% of the area is green (NDVI), ` : ''}${meta.vegetation.statistics.tree_canopy_pct}% is tree canopy.
+${meta.vegetation.method}${meta.vegetation.tree_shapes ? ` Tree shapes (${meta.vegetation.tree_shapes.style}): ${Object.entries(meta.vegetation.tree_shapes.counts).map(([f, c]) => `${c} ${f}`).join(', ')}; chosen from crown width / height and the region, not identified species.` : ''} Detection is automatic: check it against the imagery before relying on
+individual trees.
+` : ''}
 ${sp ? spcsSections(filename, meta) : enuSections(filename, meta)}
 ## Attribution
 
-${ATTRIBUTION.map(l => `* ${l}`).join('\n')}
+${[...ATTRIBUTION, ...(meta.vegetation ? ['Trees: USDA NAIP imagery (via USGS) and USGS 3DEP lidar, public domain'] : [])].map(l => `* ${l}`).join('\n')}
 `;
 }

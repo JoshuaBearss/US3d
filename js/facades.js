@@ -55,12 +55,67 @@ export function houseVariant(id) {
   return 'house_' + 'abc'[h % 3];
 }
 
+// ------------------------------------------------- OSM material / colour
+// building:material -> wall finish (grain, base colour). 'glass' switches to the curtain-wall layout.
+const FINISH = {
+  brick: { grain: 'brick', color: [158, 84, 62] },
+  wood: { grain: 'siding', color: [168, 128, 88] }, timber_framing: { grain: 'siding', color: [176, 140, 100] },
+  vinyl: { grain: 'siding', color: [232, 230, 222] }, siding: { grain: 'siding', color: [226, 222, 210] },
+  concrete: { grain: 'concrete', color: [188, 186, 180] }, cement_block: { grain: 'block', color: [196, 192, 184] },
+  plaster: { grain: 'plain', color: [228, 220, 204] }, stucco: { grain: 'plain', color: [230, 218, 196] },
+  stone: { grain: 'stone', color: [196, 186, 166] }, sandstone: { grain: 'stone', color: [206, 180, 140] },
+  limestone: { grain: 'stone', color: [214, 206, 184] }, granite: { grain: 'stone', color: [152, 148, 144] }, marble: { grain: 'stone', color: [232, 230, 224] },
+  metal: { grain: 'ribs', color: [176, 182, 188] }, steel: { grain: 'ribs', color: [170, 176, 182] }, aluminium: { grain: 'ribs', color: [196, 200, 204] },
+  glass: { grain: 'glass' },
+};
+const FINISH_ALIAS = { bricks: 'brick', timber: 'wood', wooden: 'wood', log: 'wood', reinforced_concrete: 'concrete', block: 'cement_block',
+  cinder_block: 'cement_block', concrete_block: 'cement_block', render: 'plaster', rendered: 'plaster', adobe: 'stucco', metal_plates: 'metal',
+  sheet_metal: 'metal', aluminum: 'aluminium', mirror: 'glass', glass_curtain_wall: 'glass', vinyl_siding: 'vinyl', panels: 'concrete' };
+
+let colourCtx = null;
+/** OSM colour value (CSS name, #hex, 'light_grey'...) -> [r, g, b] or null. */
+export function parseColour(value) {
+  if (value == null) return null;
+  const s = String(value).split(';')[0].trim().toLowerCase().replace(/[_\s-]+/g, '');
+  if (!s) return null;
+  colourCtx ||= new OffscreenCanvas(1, 1).getContext('2d');
+  colourCtx.fillStyle = '#010203'; colourCtx.fillStyle = /^[0-9a-f]{6}$/.test(s) ? '#' + s : s;
+  const v = colourCtx.fillStyle;
+  if (v === '#010203') return null;   // not a colour the browser knows
+  const m = v.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i) || [];
+  return m.length ? [1, 2, 3].map(i => parseInt(m[i], 16)) : null;
+}
+const hex = c => c.map(v => v.toString(16).padStart(2, '0')).join('');
+
+/**
+ * Appearance from OSM tags, or null when the building has none. The result is folded into the
+ * facade name: '<layout>-<finish>-<rrggbb|na>' (e.g. 'commercial-brick-a0583c').
+ */
+export function lookFromTags(tags, kind, baseKind) {
+  const raw = String(tags['building:material'] ?? tags['building:facade:material'] ?? tags['facade:material'] ?? '').split(';')[0].trim().toLowerCase().replace(/\s+/g, '_');
+  const finish = FINISH[raw] ? raw : FINISH[FINISH_ALIAS[raw]] ? FINISH_ALIAS[raw] : null;
+  const col = parseColour(tags['building:colour'] ?? tags['building:color'] ?? tags['building:facade:colour']);
+  if (!finish && !col) return null;
+  let layout = baseKind;
+  if (finish === 'glass') layout = 'office_glass';
+  else if (finish && kind === 'office_glass') layout = 'hotel';   // a tall building that is not glass: punched windows
+  const q = col ? col.map(v => Math.min(248, Math.round((v * 0.8 + 196 * 0.2) / 8) * 8)) : null;   // soften pure tag colours
+  return { name: `${layout}-${finish || 'paint'}-${q ? hex(q) : 'na'}`, finish, colour: col ? '#' + hex(col) : null };
+}
+function lookOf(name) {
+  const [layout, finish, h] = name.split('-');
+  if (!finish) return { layout: name, look: null };
+  const color = h && h !== 'na' ? [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)) : (FINISH[finish]?.color ?? null);
+  const grain = finish === 'paint' ? undefined : FINISH[finish]?.grain;
+  return { layout, look: { color, grain } };
+}
+
 // ------------------------------------------------------------- drawing
 const px = (x, y) => [Math.round(x / CELL_W * PX), Math.round(y / FLOOR_H * PX)];
 const rgb = c => `rgb(${c.map(v => Math.max(0, Math.min(255, Math.round(v)))).join(',')})`;
 
 class Painter {
-  constructor(w, h, rnd) { this.c = new OffscreenCanvas(w, h); this.x = this.c.getContext('2d', { willReadFrequently: true }); this.w = w; this.h = h; this.r = rnd; }
+  constructor(w, h, rnd, look = null) { this.c = new OffscreenCanvas(w, h); this.x = this.c.getContext('2d', { willReadFrequently: true }); this.w = w; this.h = h; this.r = rnd; this.look = look; }
   box(X0, Y0, X1, Y1, color) { this.x.fillStyle = rgb(color); this.x.fillRect(X0, Y0, X1 - X0 + 1, Y1 - Y0 + 1); }   // inclusive
   rect(x0, y0, x1, y1, oy, color) { const a = px(x0, y0), b = px(x1, y1); this.x.fillStyle = rgb(color); this.x.fillRect(a[0], a[1] + oy, b[0] - a[0], b[1] - a[1]); }
   line(x0, y0, x1, y1, color, width = 1) {
@@ -68,15 +123,26 @@ class Painter {
     g.beginPath(); g.moveTo(x0 + 0.5, y0 + 0.5); g.lineTo(x1 + 0.5, y1 + 0.5); g.stroke();
   }
   wall(color, noise = 7, grain = null) {
+    if (this.look) {   // OSM building:material / building:colour
+      if (this.look.color) color = this.look.color;
+      if (this.look.grain !== undefined && this.look.grain !== 'glass') {
+        grain = this.look.grain === 'plain' ? null : this.look.grain;
+        noise = { brick: 0, stone: 3, block: 3, concrete: 4, ribs: 3, siding: 5 }[grain] ?? 5;
+      }
+    }
     const { w, h, r } = this, img = this.x.createImageData(w, h), d = img.data;
-    const brickN = grain === 'brick' ? Array.from({ length: (Math.floor(h / 6) + 1) * (Math.floor(w / 14) + 2) }, () => r.normal(9)) : null;
+    // Unit masonry: [course height, unit length, mortar colour, per-unit tone spread]
+    const unit = { brick: [6, 14, [200, 196, 186], 9], block: [10, 22, [168, 166, 160], 5], stone: [9, 18, color.map(v => v * 0.72), 12] }[grain];
+    const per = unit ? Math.floor(w / unit[1]) + 2 : 0;
+    const unitN = unit ? Array.from({ length: (Math.floor(h / unit[0]) + 1) * per }, () => r.normal(unit[3])) : null;
+    const stoneLen = grain === 'stone' ? Array.from({ length: Math.floor(h / unit[0]) + 1 }, () => r.int(0, unit[1] - 1)) : null;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       let c = color.slice(), nz = noise ? r.normal(noise) : 0;
       if (grain === 'siding' && y % 8 === 0) c = c.map(v => v * 0.84);
-      if (grain === 'brick') {
-        const row = Math.floor(y / 6), off = row % 2 ? 0 : 7;
-        if (y % 6 === 0 || (x - off) % 14 === 0 && x >= off) c = [200, 196, 186];
-        nz += brickN[row * (Math.floor(w / 14) + 2) + Math.floor(x / 14)];
+      if (unit) {
+        const [uh, ul, mortar] = unit, row = Math.floor(y / uh), off = stoneLen ? stoneLen[row] : row % 2 ? 0 : Math.floor(ul / 2);
+        if (y % uh === 0 || (x - off) % ul === 0 && x >= off) c = mortar;
+        nz += unitN[row * per + Math.floor((x - off + ul) / ul)];
       }
       if (grain === 'ribs') { const m = x % 10; if (m < 2) c = c.map(v => v * 0.82); else if (m === 2) c = c.map(v => v * 1.08); }
       if (grain === 'concrete') nz += r.normal(4);
@@ -130,9 +196,10 @@ class Painter {
 const HOUSE_COLORS = { house_a: [226, 214, 188], house_b: [236, 234, 226], house_c: [205, 190, 166] };
 
 /** Texture canvas for kind ('house_a', 'office_glass', ...) and part ('ground' | 'upper'). */
-export function draw(kind, part, seed = 11) {
+export function draw(name, part, seed = 11) {
+  const { layout: kind, look } = lookOf(name);
   const W = PX * COLS, H = part === 'ground' ? PX : PX * ROWS, floors = [...Array(H / PX).keys()];
-  const p = new Painter(W, H, makeRng(`${kind}-${part}-${seed}`)), g = part === 'ground';
+  const p = new Painter(W, H, makeRng(`${name}-${part}-${seed}`), look), g = part === 'ground';
   const base = kind.startsWith('house') ? 'house' : kind;
 
   if (base === 'house') {
@@ -193,7 +260,8 @@ export function draw(kind, part, seed = 11) {
     return p.c;
   }
   if (kind === 'office_glass') {
-    p.box(0, 0, W - 1, H - 1, [40, 60, 78]);
+    const tintBy = c => (look?.color ? c.map((v, i) => Math.round(v * 0.55 + look.color[i] * 0.45 * (v / 128))) : c);   // tinted glass
+    p.box(0, 0, W - 1, H - 1, tintBy([40, 60, 78]));
     for (const f of floors) {
       const oy = f * PX;
       if (g) {
@@ -202,10 +270,10 @@ export function draw(kind, part, seed = 11) {
         continue;
       }
       for (let c = 0; c < COLS * 3; c++) {
-        const x = c * CELL_W / 3, tint = [46 + p.r.int(-6, 6), 78 + p.r.int(-8, 8), 100 + p.r.int(-8, 10)];
+        const x = c * CELL_W / 3, tint = tintBy([46 + p.r.int(-6, 6), 78 + p.r.int(-8, 8), 100 + p.r.int(-8, 10)]);
         p.glass(x + 0.04, 0.05, x + CELL_W / 3 - 0.04, FLOOR_H - 0.7, oy, { tint, frame: [170, 178, 186], fw: 1 });
       }
-      p.rect(0, FLOOR_H - 0.7, 16, FLOOR_H, oy, [84, 100, 116]);   // spandrel
+      p.rect(0, FLOOR_H - 0.7, 16, FLOOR_H, oy, tintBy([84, 100, 116]));   // spandrel
       p.rect(0, FLOOR_H - 0.06, 16, FLOOR_H, oy, [170, 178, 186]);
     }
     p.smooth(); return p.c;

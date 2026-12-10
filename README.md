@@ -9,20 +9,24 @@ code, no Python and nothing to install. The site is just static files.
 ```
 index.html          the app (map, settings, progress, 3D preview)
 js/app.js           user interface and 3D preview
-js/pipeline.js      the six extraction phases
+js/pipeline.js      the seven extraction phases
 js/elevation.js     USGS 3DEP elevation service, Terrarium fallback
 js/texture.js       Esri World Imagery stitching
 js/buildings.js     OpenStreetMap buildings (Overpass) and extrusion
 js/roofs.js         hipped / gabled roofs
-js/facades.js       building types and facade textures
+js/facades.js       building types and facade textures (incl. OSM material / colour tags)
+js/vegetation.js    NAIP NDVI, lidar canopy height, tree detection
+js/lidar.js         USGS 3DEP lidar point clouds (EPT / LAZ) read in the browser
+js/trees.js         low-poly 3D trees and their textures
 js/exporter.js      OBJ / MTL / metadata / README, ZIP
 js/stateplane.js    State Plane zones and coordinate conversion
 js/mesh.js, geom.js, util.js, libs.js
 data/zones.json     123 NAD83(2011) State Plane zones in feet (from the EPSG database)
+data/lidar_index.json  USGS lidar projects with their extents (refresh: tools/make_lidar_index.py)
 .nojekyll           tells GitHub Pages to serve the files as they are
 ```
 
-Libraries (Leaflet, three.js, proj4js, earcut, polygon-clipping, fflate, geotiff.js) load from public CDNs.
+Libraries (Leaflet, three.js, proj4js, earcut, polygon-clipping, fflate, geotiff.js, laz-perf) load from public CDNs.
 
 ### Drawing the area
 
@@ -32,6 +36,33 @@ Libraries (Leaflet, three.js, proj4js, earcut, polygon-clipping, fflate, geotiff
   The terrain is cut exactly along the outline. Houses on the edge are kept whole if their centre is inside;
   larger buildings are cut at the edge. The outline's corners are saved in `georef_metadata.json` (`aoi.shape`),
   in latitude/longitude and, for State Plane output, in feet.
+
+### Trees and vegetation
+
+The *Trees & vegetation* setting adds a tree layer, all computed in the browser from free public data:
+
+1. **NAIP imagery** (USDA, 4 bands incl. near-infrared, via the USGS National Map image service) gives
+   NDVI, which separates vegetation from roofs, paving and water.
+2. **USGS 3DEP lidar** (the public point clouds on AWS, read tile by tile) gives a canopy height model:
+   top surface minus ground. Tree tops are the local high points inside the vegetation mask; each tree's
+   crown is grown around its top. Lawns and shrubs under 3 m (10 ft) are not trees.
+3. Where no lidar exists, or with *NAIP imagery only*, trees come from the imagery alone (rough-textured
+   vegetation split into crowns) and heights are estimated from crown width.
+
+Each tree becomes a low-poly model sized to its height and crown, in the `vegetation_trees` object.
+The *Tree shapes* setting picks the growth forms: rounded broadleaf (maple, elm), spreading oak,
+pine (tall bare trunk, open top), spruce/fir (layered cone), columnar (cypress, poplar), palm, or
+low desert tree. *Auto* uses a mix typical of the area (for example live oak, pine and palm in
+Florida) and lidar crown width vs height decides which form fits each tree; *Simple shapes* keeps
+the plain ball-and-cone trees. Lidar and NAIP cannot identify species, so forms are a best guess. The ZIP also gets `vegetation/trees.csv` (position, ground elevation, height,
+crown diameter, type, shape) and `vegetation/ndvi.png` with a world file. Detection is automatic, so expect
+some misses and merged crowns in dense canopy.
+
+### Building walls
+
+Walls use the building's OpenStreetMap `building:material` (brick, wood, vinyl, stucco, plaster, stone,
+concrete, block, metal, glass, ...) and `building:colour` tags where mappers added them; other buildings
+use the style of their building type.
 
 ## Hosting
 

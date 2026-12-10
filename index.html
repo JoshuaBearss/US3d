@@ -187,6 +187,22 @@ main{position:relative;display:flex;flex-direction:column;min-width:0}
       <option value="terrain">Terrain only</option>
       <option value="buildings">Buildings only</option>
     </select>
+    <label class="f" for="selVeg">Trees &amp; vegetation</label>
+    <select id="selVeg">
+      <option value="lidar" selected>Trees from USGS lidar + NAIP imagery (best)</option>
+      <option value="naip">Trees from NAIP imagery only (faster; heights estimated)</option>
+      <option value="none">No trees</option>
+    </select>
+    <label class="f" for="selTreeStyle">Tree shapes</label>
+    <select id="selTreeStyle">
+      <option value="auto" selected>Auto: trees typical of the area</option>
+      <option value="southeast">Southeast: live oak, pine, palm</option>
+      <option value="eastern">Eastern / Midwest: maple, oak, spruce</option>
+      <option value="western">West / mountains: fir, pine, broadleaf</option>
+      <option value="southwest">Southwest / S. California: palm, desert trees, cypress</option>
+      <option value="tropical">Tropical: palms, spreading broadleaf</option>
+      <option value="simple">Simple shapes (ball + cone, smallest file)</option>
+    </select>
     <label class="f" for="selCrs">Coordinate system</label>
     <select id="selCrs">
       <option value="spcs" selected>State Plane (zone above), feet — Z up</option>
@@ -199,7 +215,9 @@ main{position:relative;display:flex;flex-direction:column;min-width:0}
       <option value="2048">2048 px (smaller file)</option>
     </select>
     <div class="hint">Elevation uses USGS 3DEP 1 m (3.3 ft) where available, falling back to Terrarium tiles.
-      With State Plane output, X/Y are easting/northing and Z is elevation, all in the zone's feet; a .prj file is included.</div>
+      With State Plane output, X/Y are easting/northing and Z is elevation, all in the zone's feet; a .prj file is included.
+      Trees are found with NAIP near-infrared imagery and measured with USGS 3DEP lidar (where it exists); the ZIP adds a tree list (CSV) and an NDVI image.
+      Building walls follow OpenStreetMap material and colour tags where mappers added them.</div>
   </section>
 
   <section>
@@ -255,6 +273,7 @@ main{position:relative;display:flex;flex-direction:column;min-width:0}
       <span class="sp"></span>
       <label>Vertical exaggeration <input type="range" id="pvEx" min="1" max="10" step="0.5" value="1"> <span id="pvExV">1×</span></label>
       <label><input type="checkbox" id="pvB" checked> Buildings</label>
+      <label><input type="checkbox" id="pvT" checked> Trees</label>
       <label><input type="checkbox" id="pvWire"> Wireframe</label>
       <button class="btn" id="pvReset">Reset view</button>
       <button class="btn" id="pvClose">✕ Close</button>

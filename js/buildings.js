@@ -220,7 +220,9 @@ export function extrudeBuilding(b, toEN, sampleElev, texUV) {
   if (minH == null) { const ml = parseLength(tags['building:min_level']); minH = ml ? ml * fc.FLOOR_H : 0; }
   if (kind === 'canopy' && minH === 0) minH = Math.max(height - 0.8, 0);
   minH = Math.min(Math.max(minH, 0), height - 0.5);
-  const materialKind = kind === 'house' ? fc.houseVariant(b.id) : kind;
+  const baseMaterialKind = kind === 'house' ? fc.houseVariant(b.id) : kind;
+  const look = fc.lookFromTags(tags, kind, baseMaterialKind);   // OSM building:material / building:colour
+  const materialKind = look ? look.name : baseMaterialKind;
 
   const plan = minH === 0 ? planRoof(ringsEN, kind, tags, area) : null;
   let wallTopH = height;
@@ -269,7 +271,7 @@ export function extrudeBuilding(b, toEN, sampleElev, texUV) {
   } else top = flat(topY, 1);
 
   return {
-    kind, materialKind, wallsGround, wallsUpper, gable, roofShape, roof: merge([top, floor]),
+    kind, materialKind, baseMaterialKind, look, wallsGround, wallsUpper, gable, roofShape, roof: merge([top, floor]),
     ground, height, heightSource: tagH != null ? hSource : 'default for type', minHeight: minH,
     floors: nFloors, areaM2: Math.round(area * 10) / 10, centroid: c,
   };
